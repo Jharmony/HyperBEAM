@@ -92,7 +92,6 @@ maybe_refresh(Opts) ->
 %% @doc Fetch blacklists from all configured providers and insert IDs into the
 %% cache table.
 fetch_and_insert_ids(Opts) ->
-    ensure_cache_table(Opts),
     Providers = resolve_providers(Opts),
     Total = lists:foldl(
         fun(Provider, Acc) ->
@@ -202,28 +201,56 @@ insert_ids([ID | IDs], Value, Table, Opts) when ?IS_ID(ID) ->
         _ -> insert_ids(IDs, Value, Table, Opts)
     end.
 
-%% @doc Ensure the cache table exists.
+%% @doc Ensure the cache table exists, owned by a singleton process that
+%% outlives individual request handlers.
 ensure_cache_table(Opts) ->
     TableName = cache_table_name(Opts),
-    case ets:info(TableName) of
-        undefined ->
-            ?event({creating_table, TableName}),
-            ets:new(
-                TableName,
-                [
-                    named_table,
-                    set,
-                    public,
-                    {read_concurrency, true},
-                    {write_concurrency, true}
-                ]
-            ),
-            fetch_and_insert_ids(Opts);
-        _ ->
-            ?event({table_exists, TableName}),
-            ok
-    end,
+    PID =
+        hb_name:singleton(
+            TableName,
+            fun() -> start_cache_table(TableName, Opts) end
+        ),
+    wait_for_cache_table(PID, Opts),
     TableName.
+
+start_cache_table(TableName, Opts) ->
+    ?event({creating_table, TableName}),
+    ets:new(
+        TableName,
+        [
+            named_table,
+            set,
+            public,
+            {read_concurrency, true},
+            {write_concurrency, true}
+        ]
+    ),
+    fetch_and_insert_ids(Opts),
+    cache_table_loop().
+
+cache_table_loop() ->
+    receive
+        {cache_table_ready, From, Ref} ->
+            From ! {cache_table_ready, Ref},
+            cache_table_loop();
+        stop ->
+            ok;
+        _Other ->
+            cache_table_loop()
+    end.
+
+wait_for_cache_table(PID, Opts) ->
+    Ref = make_ref(),
+    MonitorRef = erlang:monitor(process, PID),
+    PID ! {cache_table_ready, self(), Ref},
+    receive
+        {cache_table_ready, Ref} ->
+            erlang:demonitor(MonitorRef, [flush]),
+            ok;
+        {'DOWN', MonitorRef, process, PID, _Reason} ->
+            ensure_cache_table(Opts),
+            ok
+    end.
 
 %% @doc Calculate the name of the cache table given the `Opts`.
 cache_table_name(Opts) ->
@@ -422,3 +449,69 @@ provider_failure_resilience_test() ->
         hb_http:get(Node, <<"/", UnsignedID3/binary, "/body">>, Opts1)
     ),
     ok.
+
+%% @doc Test that the ETS cache table survives the death of the process that
+%% created it.
+cache_table_survives_creator_death_test() ->
+    {ok, #{
+        opts := Opts0,
+        signed1 := SignedID1,
+        blacklist := BlacklistID
+    }} = setup_test_env(),
+    Opts1 = Opts0#{
+        blacklist_providers => [BlacklistID],
+        priv_wallet => ar_wallet:new()
+    },
+    TableName = cache_table_name(Opts1),
+    Ref = make_ref(),
+    Parent = self(),
+    spawn(fun() ->
+        ensure_cache_table(Opts1),
+        Parent ! {Ref, ets:lookup(TableName, SignedID1)}
+    end),
+    Lookup =
+        receive
+            {Ref, Result} -> Result
+        after 5000 ->
+            error(timeout)
+        end,
+    ?assertNotEqual(undefined, ets:info(TableName)),
+    ?assertMatch([{SignedID1, _}], Lookup).
+
+%% @doc Test that many concurrent processes can safely call ensure_cache_table.
+concurrent_cache_table_creation_test() ->
+    {ok, #{
+        opts := Opts0,
+        signed1 := SignedID1,
+        blacklist := BlacklistID
+    }} = setup_test_env(),
+    Opts1 = Opts0#{
+        blacklist_providers => [BlacklistID],
+        priv_wallet => ar_wallet:new()
+    },
+    TableName = cache_table_name(Opts1),
+    Parent = self(),
+    Ref = make_ref(),
+    N = 50,
+    lists:foreach(
+        fun(_) ->
+            spawn(fun() ->
+                ensure_cache_table(Opts1),
+                Parent ! {Ref, ets:lookup(TableName, SignedID1)}
+            end)
+        end,
+        lists:seq(1, N)
+    ),
+    lists:foreach(
+        fun(_) ->
+            Lookup =
+                receive
+                    {Ref, Result} -> Result
+                after 5000 ->
+                    error(timeout)
+                end,
+            ?assertMatch([{SignedID1, _}], Lookup)
+        end,
+        lists:seq(1, N)
+    ),
+    ?assertNotEqual(undefined, ets:info(TableName)).
