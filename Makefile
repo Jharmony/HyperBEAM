@@ -1,7 +1,10 @@
-.PHONY: compile
+.PHONY: compile test
 
 compile:
 	rebar3 compile
+
+test:
+	scripts/parallel_tests.sh
 
 WAMR_VERSION = 2.2.0
 WAMR_DIR = _build/wamr
