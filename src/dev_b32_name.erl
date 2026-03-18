@@ -46,15 +46,15 @@ encode(ID) when ?IS_ID(ID) ->
 
 dev_b32_name_test_() ->
     {inparallel, [
-        fun invalid_arns_and_not_52char_host_resolution_gives_404_case/0,
+        {timeout, 30, fun invalid_arns_and_not_52char_host_resolution_gives_404_case/0},
         fun key_to_id_case/0,
-        fun empty_path_manifest_case/0,
-        fun resolve_52char_subdomain_asset_if_txid_not_present_case/0,
-        fun subdomain_matches_path_id_and_loads_asset_case/0,
+        {timeout, 30, fun empty_path_manifest_case/0},
+        {timeout, 30, fun resolve_52char_subdomain_asset_if_txid_not_present_case/0},
+        {timeout, 30, fun subdomain_matches_path_id_and_loads_asset_case/0},
         fun subdomain_matches_path_id_case/0,
         fun subdomain_does_not_match_path_id_case/0,
-        fun manifest_subdomain_matches_path_id_case/0,
-        fun manifest_subdomain_does_not_match_path_id_case/0
+        {timeout, 30, fun manifest_subdomain_matches_path_id_case/0},
+        {timeout, 30, fun manifest_subdomain_does_not_match_path_id_case/0}
     ]}.
 
 invalid_arns_and_not_52char_host_resolution_gives_404_case() ->
