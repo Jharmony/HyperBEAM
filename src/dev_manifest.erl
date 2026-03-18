@@ -81,7 +81,9 @@ route(Key, M1, M2, Opts) ->
         Result ->
             ?event({manifest_lookup_success, {key, Key}, {result, Result}}),
             try {ok, hb_cache:ensure_loaded(Result, Opts)}
-            catch _:_:_ -> {error, not_found}
+            catch _:Reason:Stacktrace -> 
+                ?event(error, {manifest_asset_loading, {reason, Reason}, {stacktrace, Stacktrace}}),
+                {error, not_found}
             end
     end.
 
@@ -107,13 +109,13 @@ request(Base, Req, Opts) ->
                 ?event(
                     debug_manifest,
                     {non_manifest_returning_loaded, {loaded, Loaded}, {rest, Rest}}),
-                {ok, Req#{ <<"body">> => [Loaded|Rest] }};
+                {ok, Req#{ <<"body">> => [Loaded|compact(Rest)] }};
             {[], {ok, Casted}} ->
                 ?event(debug_manifest, {manifest_returning_index, {req, Req}}),
                 {ok, Req#{ <<"body">> => [Casted, #{<<"path">> => <<"index">>}] }};
             {_, {ok, Casted}} ->
                 ?event(debug_manifest, {manifest_returning_subpath, {req, Req}}),
-                {ok, Req#{ <<"body">> => [Casted|Rest] }}
+                {ok, Req#{ <<"body">> => [Casted|compact(Rest)] }}
         end
     else
         {error, not_found} ->
@@ -130,6 +132,13 @@ request(Base, Req, Opts) ->
             % On other errors, we return the original request.
             {ok, Req}
     end.
+
+compact(Rest) when is_list(Rest) ->
+    do_compact(Rest, <<>>).
+
+do_compact([], RebuildedPath) -> [#{<<"path">> => RebuildedPath}];
+do_compact([#{ <<"path">> := Path } | Rem], RebuildedPath) ->
+    do_compact(Rem, <<RebuildedPath/binary, "/", Path/binary>>).
 
 %% @doc Cast a message to `manifest@1.0` if it has the correct content-type but
 %% no other device is specified.
@@ -417,3 +426,7 @@ test_env_opts() ->
                     [#{<<"device">> => <<"manifest@1.0">>}]
             }
     }.
+
+compact_test() ->
+    Req = [#{<<"path">> => <<"guides">>}, #{<<"path">> => <<"http-api.html">>}],
+    ?assertEqual(<<"/guides/http-api.html">>, compact(Req)).
