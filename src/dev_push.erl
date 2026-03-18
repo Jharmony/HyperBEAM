@@ -770,13 +770,35 @@ parse_redirect(Location, Opts) ->
 
 %%% Tests
 
-full_push_test_() ->
+dev_push_test_() ->
+    {inparallel, push_test_cases()}.
+
+push_test_cases() ->
+    [
+        full_push_case_(),
+        push_as_identity_case_(),
+        multi_process_push_case_(),
+        push_prompts_encoding_change_case_(),
+        remote_routed_push_case_(),
+        oracle_push_case_()
+    ]
+    ++
+    genesis_wasm_cases().
+
+-ifdef(ENABLE_GENESIS_WASM).
+genesis_wasm_cases() -> [nested_push_prompts_encoding_change_case_()].
+-else.
+genesis_wasm_cases() -> [].
+-endif.
+
+full_push_case_() ->
     {timeout, 30, fun() ->
         dev_process_test_vectors:init(),
         Opts = #{
             process_async_cache => false,
             priv_wallet => hb:wallet(),
-            cache_control => <<"always">>
+            cache_control => <<"always">>,
+            store => [hb_test_utils:test_store(hb_store_lmdb)]
         },
         Base = dev_process_test_vectors:aos_process(Opts),
         hb_cache:write(Base, Opts),
@@ -808,7 +830,7 @@ full_push_test_() ->
         )
     end}.
 
-push_as_identity_test_() ->
+push_as_identity_case_() ->
     {timeout, 90, fun() ->
         dev_process_test_vectors:init(),
         % Create a new identity for the scheduler.
@@ -817,13 +839,15 @@ push_as_identity_test_() ->
         SchedulingID = hb_util:human_id(SchedulingWallet),
         ComputeWallet = ar_wallet:new(),
         ComputeID = hb_util:human_id(ComputeWallet),
+        TestStore = [hb_test_utils:test_store(hb_store_lmdb)],
         Opts = #{
             priv_wallet => DefaultWallet,
             cache_control => <<"always">>,
+            store => TestStore,
             identities => #{
                 SchedulingID => #{
                     priv_wallet => SchedulingWallet,
-                    store => [hb_test_utils:test_store()]
+                    store => [hb_test_utils:test_store(hb_store_lmdb)]
                 },
                 ComputeID => #{
                     priv_wallet => ComputeWallet
@@ -889,12 +913,13 @@ push_as_identity_test_() ->
         )
     end}.
 
-multi_process_push_test_() ->
+multi_process_push_case_() ->
     {timeout, 30, fun() ->
         dev_process_test_vectors:init(),
         Opts = #{
             priv_wallet => hb:wallet(),
-            cache_control => <<"always">>
+            cache_control => <<"always">>,
+            store => [hb_test_utils:test_store(hb_store_lmdb)]
         },
         Proc1 = dev_process_test_vectors:aos_process(Opts),
         hb_cache:write(Proc1, Opts),
@@ -1030,7 +1055,7 @@ push_with_redirect_hint_test_disabled() ->
         ?assertEqual({ok, <<"GOT PONG">>}, AfterPush)
     end}.
 
-push_prompts_encoding_change_test_() ->
+push_prompts_encoding_change_case_() ->
     {timeout, 30, fun push_prompts_encoding_change/0}.
 push_prompts_encoding_change() ->
     dev_process_test_vectors:init(),
@@ -1069,7 +1094,7 @@ push_prompts_encoding_change() ->
         ),
     ?assertMatch({error, #{ <<"status">> := 422 }}, Res).
 
-remote_routed_push_test_() ->
+remote_routed_push_case_() ->
     {timeout, 60, fun remote_routed_push/0}.
 remote_routed_push() ->
     % Creates a network of nodes and processes with the following structure:
@@ -1095,9 +1120,9 @@ remote_routed_push() ->
     % 
     % We start by generating the isolated wallets and stores for each node.
     N1Wallet = ar_wallet:new(),
-    N1Store = [hb_test_utils:test_store()],
+    N1Store = [hb_test_utils:test_store(hb_store_lmdb)],
     N2Wallet = ar_wallet:new(),
-    N2Store = [hb_test_utils:test_store()],
+    N2Store = [hb_test_utils:test_store(hb_store_lmdb)],
     % Next, create the second node and process. We do this before node 1 such 
     % that the routes of node 1 and the target of process 1's message are known
     % when we create them.
@@ -1228,24 +1253,26 @@ remote_routed_push() ->
         hb_ao:resolve(LoadedProc2, <<"now/at-slot">>, N2Opts)
     ).
 
-oracle_push_test_() -> {timeout, 30, fun oracle_push/0}.
+oracle_push_case_() -> {timeout, 30, fun oracle_push/0}.
 oracle_push() ->
     dev_process_test_vectors:init(),
-    Client = dev_process_test_vectors:aos_process(),
-    {ok, _} = hb_cache:write(Client, #{}),
-    {ok, _} = dev_process_test_vectors:schedule_aos_call(Client, oracle_script()),
+    TestStore = [hb_test_utils:test_store(hb_store_lmdb)],
+    Opts = #{ priv_wallet => hb:wallet(), store => TestStore },
+    Client = dev_process_test_vectors:aos_process(Opts),
+    {ok, _} = hb_cache:write(Client, Opts),
+    {ok, _} = dev_process_test_vectors:schedule_aos_call(Client, oracle_script(), Opts),
     Res =
         #{
             <<"path">> => <<"push">>,
             <<"slot">> => 0
         },
-    {ok, PushResult} = hb_ao:resolve(Client, Res, #{ priv_wallet => hb:wallet() }),
+    {ok, PushResult} = hb_ao:resolve(Client, Res, Opts),
     ?event({result, PushResult}),
     ComputeRes =
         hb_ao:resolve(
             Client,
             <<"now/results/data">>,
-            #{ priv_wallet => hb:wallet() }
+            Opts
         ),
     ?event({compute_res, ComputeRes}),
     ?assertMatch({ok, _}, ComputeRes).
@@ -1254,7 +1281,7 @@ oracle_push() ->
 %% @doc Test that a message that generates another message which resides on an
 %% ANS-104 scheduler leads to `~push@1.0` re-signing the message correctly.
 %% Requires `ENABLE_GENESIS_WASM' to be enabled.
-nested_push_prompts_encoding_change_test_() ->
+nested_push_prompts_encoding_change_case_() ->
     {timeout, 30, fun nested_push_prompts_encoding_change/0}.
 nested_push_prompts_encoding_change() ->
     dev_process_test_vectors:init(),
