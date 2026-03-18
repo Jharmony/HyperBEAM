@@ -115,7 +115,13 @@ request(Base, Req, Opts) ->
                 {ok, Req#{ <<"body">> => [Casted, #{<<"path">> => <<"index">>}] }};
             {_, {ok, Casted}} ->
                 ?event(debug_manifest, {manifest_returning_subpath, {req, Req}}),
+                try
                 {ok, Req#{ <<"body">> => [Casted|compact(Rest)] }}
+                catch _:Reason:Stacktrace ->
+                          ?event(error, {manifest, {reason, Reason}, {stacktrace, Stacktrace}}),
+                          throw({Reason, Stacktrace})
+
+                end
         end
     else
         {error, not_found} ->
@@ -133,13 +139,16 @@ request(Base, Req, Opts) ->
             {ok, Req}
     end.
 
-compact(Rest) when is_list(Rest) ->
-    do_compact(Rest, <<>>).
+compact([]) -> [];
+compact([Req1 | _ ] = Rest) when is_list(Rest) ->
+    <<"/", Path/binary>> = do_compact(Rest, <<>>),
+    [Req1#{<<"path">> => Path}]. 
 
-do_compact([], RebuildedPath) -> [#{<<"path">> => RebuildedPath}];
+do_compact([], RebuildedPath) -> RebuildedPath;
 do_compact([#{ <<"path">> := Path } | Rem], RebuildedPath) ->
-    do_compact(Rem, <<RebuildedPath/binary, "/", Path/binary>>).
-
+    do_compact(Rem, <<RebuildedPath/binary, "/", Path/binary>>);
+do_compact([_ | Rem], RebuildedPath) ->
+    do_compact(Rem, RebuildedPath).
 %% @doc Cast a message to `manifest@1.0` if it has the correct content-type but
 %% no other device is specified.
 load(Msg, _Opts) when is_map(Msg) -> {ok, Msg};
