@@ -870,27 +870,7 @@ req_to_tabm_singleton(Req, Body, Opts) ->
             ),
             httpsig_to_tabm_singleton(PrimitiveMsg, Req, Body, Opts);
         <<"ans104@1.0">> ->
-            Item = ar_bundles:deserialize(Body),
-            ?event(debug_accept,
-                {deserialized_ans104,
-                    {item, Item},
-                    {exact, {explicit, Item}}
-                }
-            ),
-            case ar_bundles:verify_item(Item) of
-                true ->
-                    ?event(ans104, {valid_ans104_signature, Item}),
-                    ANS104 =
-                        hb_message:convert(
-                            Item,
-                            <<"structured@1.0">>,
-                            <<"ans104@1.0">>,
-                            Opts
-                        ),
-                    normalize_unsigned(PrimitiveMsg, Req, ANS104, Opts);
-                false ->
-                    throw({invalid_ans104_signature, Item})
-            end;
+            parse_ans104_or_signed_json(PrimitiveMsg, Req, Body, Opts);
         Codec ->
             % Assume that the codec stores the encoded message in the `body' field.
             ?event(http, {decoding_body, {codec, Codec}, {body, {string, Body}}}),
@@ -915,6 +895,59 @@ req_to_tabm_singleton(Req, Body, Opts) ->
                 false ->
                     throw({invalid_commitment, ReqMessage})
             end
+    end.
+
+%% @doc Parse an inbound ANS-104 payload. If the body is not a raw ANS-104
+%% data item, fall back to JSON so clients that POST signed JSON messages can
+%% still be handled on the same route.
+parse_ans104_or_signed_json(PrimitiveMsg, Req, Body, Opts) ->
+    try
+        Item = ar_bundles:deserialize(Body),
+        ?event(debug_accept,
+            {deserialized_ans104,
+                {item, Item},
+                {exact, {explicit, Item}}
+            }
+        ),
+        case ar_bundles:verify_item(Item) of
+            true ->
+                ?event(ans104, {valid_ans104_signature, Item}),
+                ANS104 =
+                    hb_message:convert(
+                        Item,
+                        <<"structured@1.0">>,
+                        <<"ans104@1.0">>,
+                        Opts
+                    ),
+                normalize_unsigned(PrimitiveMsg, Req, ANS104, Opts);
+            false ->
+                throw({invalid_ans104_signature, Item})
+        end
+    catch
+        throw:unsupported_tx_format ->
+            parse_signed_json_fallback(PrimitiveMsg, Req, Body, Opts)
+    end.
+
+%% @doc Fall back to JSON parsing for clients that submit signed messages in a
+%% JSON representation instead of raw ANS-104 bytes.
+parse_signed_json_fallback(PrimitiveMsg, Req, Body, Opts) ->
+    try
+        Decoded = hb_message:convert(
+            Body,
+            <<"structured@1.0">>,
+            <<"json@1.0">>,
+            Opts
+        ),
+        ReqMessage = hb_maps:merge(PrimitiveMsg, Decoded, Opts),
+        case hb_message:verify(ReqMessage, all, Opts) of
+            true ->
+                normalize_unsigned(PrimitiveMsg, Req, ReqMessage, Opts);
+            false ->
+                throw(unsupported_tx_format)
+        end
+    catch
+        _:_ ->
+            throw(unsupported_tx_format)
     end.
 
 %% @doc HTTPSig messages are inherently mixed into the transport layer, so they
